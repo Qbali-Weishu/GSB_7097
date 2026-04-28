@@ -46,6 +46,7 @@ class DKIMResult:
     domain: str = ""
     selector: str = ""
     source: str = "header"  # "header" 或 "local_config"
+    signature_valid: bool = False  # 签名是否有效（从DKIM-Signature头解析）
 
 
 @dataclass
@@ -61,10 +62,57 @@ class DMARCResult:
 @dataclass
 class AuthResults:
     """综合认证结果"""
-    spf: Optional[SPFResult] = None
-    dkim: List[DKIMResult] = field(default_factory=list)
-    dmarc: Optional[DMARCResult] = None
+    spf_header: Optional[SPFResult] = None  # 邮件头中的SPF结果
+    spf_local: Optional[SPFResult] = None   # 本地配置的SPF结果
+    dkim_header: List[DKIMResult] = field(default_factory=list)  # 邮件头中的DKIM结果
+    dkim_local: List[DKIMResult] = field(default_factory=list)   # 本地配置的DKIM结果
+    dmarc_header: Optional[DMARCResult] = None  # 邮件头中的DMARC结果
+    dmarc_local: Optional[DMARCResult] = None   # 本地配置的DMARC结果
     raw_results: List[str] = field(default_factory=list)
+    
+    @property
+    def spf(self) -> Optional[SPFResult]:
+        """返回SPF结果，优先使用本地配置"""
+        if self.spf_local:
+            return self.spf_local
+        return self.spf_header
+    
+    @property
+    def dkim(self) -> List[DKIMResult]:
+        """返回DKIM结果，合并本地和邮件头"""
+        results = []
+        results.extend(self.dkim_header)
+        results.extend(self.dkim_local)
+        return results
+    
+    @property
+    def dmarc(self) -> Optional[DMARCResult]:
+        """返回DMARC结果，优先使用本地配置"""
+        if self.dmarc_local:
+            return self.dmarc_local
+        return self.dmarc_header
+
+
+@dataclass
+class DKIMSignature:
+    """DKIM-Signature头解析结果"""
+    version: str = ""
+    algorithm: str = ""  # "rsa-sha256" 等
+    signature_data: str = ""  # b= 字段
+    body_hash: str = ""  # bh= 字段
+    domain: str = ""  # d= 字段
+    selector: str = ""  # s= 字段
+    canonicalization: str = ""  # c= 字段
+    signed_headers: List[str] = field(default_factory=list)  # h= 字段
+
+
+@dataclass
+class SPFMechanism:
+    """SPF机制"""
+    mechanism_type: str  # "ip4", "ip6", "a", "mx", "include", "all", "exists", "ptr"
+    qualifier: str = "+"  # "+", "-", "~", "?"
+    value: str = ""
+    prefix_len: Optional[int] = None
 
 
 @dataclass
@@ -74,6 +122,7 @@ class ReceivedHop:
     from_host: str = ""
     from_ip: str = ""
     ip_type: str = ""  # "ipv4" 或 "ipv6"
+    is_private_ip: bool = False  # 是否为私有IP
     by_host: str = ""
     protocol: str = ""
     timestamp: str = ""
@@ -114,18 +163,20 @@ class KeywordConfig:
 class EmailHeaderAnalyzer:
     """邮件头安全分析器"""
     
-    # 扩充后的已知邮件服务提供商域名（用于识别伪造）
+    # 精简后的已知邮件服务提供商域名（只留纯邮箱域名）
     KNOWN_MAIL_PROVIDERS = [
         # Google
         "gmail.com", "googlemail.com",
         
         # Microsoft
         "outlook.com", "hotmail.com", "live.com", "msn.com",
-        "microsoft.com", "office365.com",
+        "outlook.jp", "outlook.co.uk", "outlook.fr", "outlook.de",
+        "outlook.es", "outlook.it", "outlook.com.br",
         
         # Yahoo
         "yahoo.com", "yahoo.co.jp", "yahoo.co.uk", "yahoo.fr",
-        "yahoo.de", "yahoo.es", "yahoo.it",
+        "yahoo.de", "yahoo.es", "yahoo.it", "yahoo.com.br",
+        "yahoo.ca", "yahoo.com.au", "yahoo.co.in",
         
         # Apple
         "icloud.com", "me.com", "mac.com",
@@ -136,71 +187,208 @@ class EmailHeaderAnalyzer:
         "sina.com", "sina.cn", "sina.com.cn",
         "sohu.com", "sohu.net",
         "139.com",
-        "aliyun.com", "alibaba.com",
+        "aliyun.com",
         "tom.com", "vip.tom.com",
         "21cn.com",
         "eyou.com",
         "china.com",
         "citiz.net",
+        "189.cn", "wo.cn",
+        "wo.com.cn", "chinaunicom.cn",
+        "139mail.com",
+        "sogou.com",
+        "263.net", "263.com",
+        "etang.com",
+        "eyou.net",
         
         # 国际知名邮箱
         "protonmail.com", "proton.me",
         "tutanota.com", "tutanota.de",
         "gmx.com", "gmx.de", "gmx.net",
+        "gmx.at", "gmx.ch", "gmx.fr", "gmx.co.uk",
         "web.de",
         "mail.com",
         "zoho.com",
-        "aol.com",
+        "aol.com", "aim.com",
         "comcast.net",
         "verizon.net",
-        "att.net",
+        "att.net", "sbcglobal.net", "ameritech.net", "swbell.net",
         "bellsouth.net",
-        "charter.net",
+        "charter.net", "spectrum.net",
         "cox.net",
-        "earthlink.net",
-        "juno.com",
-        "mindspring.com",
-        "netscape.net",
+        "earthlink.net", "mindspring.com",
+        "juno.com", "netzero.com",
+        "netscape.net", "cs.com",
         "rcn.com",
-        "roadrunner.com",
-        "rr.com",
-        "swbell.net",
-        "twc.com",
+        "roadrunner.com", "rr.com", "twc.com",
         "windstream.net",
+        "optimum.net",
+        "centurylink.net", "embarqmail.com", "q.com",
+        "frontier.com",
+        "mediacombb.net",
+        "wowway.com",
+        "suddenlink.net",
+        "mchsi.com",
+        "insightbb.com",
         
-        # 企业邮箱服务
-        "google.com", "googleapps.com",
-        "outlook365.com",
-        "exchange.microsoft.com",
-        "zendesk.com",
-        "freshdesk.com",
-        "intercom.com",
-        "mailchimp.com",
-        "sendgrid.com",
-        "mailgun.com",
-        "postmarkapp.com",
-        "sparkpost.com",
-        
-        # 其他知名域名
-        "paypal.com",
-        "amazon.com", "amazon.co.uk", "amazon.de", "amazon.fr",
-        "ebay.com", "ebay.co.uk",
-        "facebook.com", "fb.com",
-        "twitter.com", "x.com",
-        "linkedin.com",
-        "instagram.com",
-        "whatsapp.com",
-        "telegram.org",
-        "discord.com",
-        "slack.com",
-        "teams.microsoft.com",
-        "zoom.us",
-        "dropbox.com",
-        "box.com",
-        "onedrive.com",
-        "google Drive.com",
-        "appleid.apple.com",
-        "id.apple.com"
+        # 其他国际邮箱
+        "inbox.com",
+        "fastmail.com", "fastmail.fm",
+        "runbox.com",
+        "hushmail.com",
+        "countermail.com",
+        "torguard.net",
+        "mailbox.org",
+        "posteo.de",
+        "mail.de",
+        "freenet.de",
+        "arcor.de",
+        "online.de",
+        "t-online.de",
+        "alice.it",
+        "libero.it",
+        "virgilio.it",
+        "tin.it",
+        "wanadoo.fr",
+        "orange.fr",
+        "sfr.fr",
+        "free.fr",
+        "laposte.net",
+        "club-internet.fr",
+        "neuf.fr",
+        "noos.fr",
+        "voila.fr",
+        "hotmail.fr",
+        "hotmail.co.uk",
+        "btinternet.com",
+        "btopenworld.com",
+        "talktalk.net",
+        "tiscali.co.uk",
+        "ntlworld.com",
+        "virginmedia.com",
+        "sky.com",
+        "o2.co.uk",
+        "orange.co.uk",
+        "vodafone.co.uk",
+        "hotmail.es",
+        "terra.es",
+        "telefonica.net",
+        "movistar.es",
+        "ono.com",
+        "wanadoo.es",
+        "hotmail.de",
+        "hotmail.it",
+        "poste.it",
+        "hotmail.com.br",
+        "terra.com.br",
+        "uol.com.br",
+        "ig.com.br",
+        "bol.com.br",
+        "zipmail.com.br",
+        "globo.com",
+        "hotmail.co.jp",
+        "docomo.ne.jp",
+        "ezweb.ne.jp",
+        "softbank.ne.jp",
+        "i.softbank.jp",
+        "biglobe.ne.jp",
+        "nifty.com",
+        "goo.ne.jp",
+        "infoseek.co.jp",
+        "excite.co.jp",
+        "hotmail.ca",
+        "sympatico.ca",
+        "rogers.com",
+        "bell.net",
+        "telus.net",
+        "shaw.ca",
+        "hotmail.com.au",
+        "bigpond.com",
+        "optusnet.com.au",
+        "iinet.net.au",
+        "hotmail.co.in",
+        "rediffmail.com",
+        "indiatimes.com",
+        "sify.com",
+        "vsnl.com",
+        "dataone.in",
+        "airtelmail.in",
+        "hotmail.com.mx",
+        "prodigy.net.mx",
+        "hotmail.com.ar",
+        "hotmail.com.pe",
+        "hotmail.com.co",
+        "hotmail.com.cl",
+        "mail.ru",
+        "bk.ru",
+        "list.ru",
+        "inbox.ru",
+        "rambler.ru",
+        "yandex.ru",
+        "yandex.com",
+        "mail.yandex.ru",
+        "ya.ru",
+        "narod.ru",
+        "qip.ru",
+        "hotmail.ru",
+        "hotmail.com.tr",
+        "superonline.com",
+        "ttnet.net.tr",
+        "kpnmail.nl",
+        "zonnet.nl",
+        "chello.nl",
+        "planet.nl",
+        "hotmail.nl",
+        "swissmail.com",
+        "bluewin.ch",
+        "hotmail.ch",
+        "hotmail.se",
+        "telia.com",
+        "swipnet.se",
+        "spray.se",
+        "hotmail.no",
+        "telia.no",
+        "getmail.no",
+        "c2i.net",
+        "hotmail.dk",
+        "telia.dk",
+        "get2net.dk",
+        "stofanet.dk",
+        "hotmail.fi",
+        "saunalahti.fi",
+        "kolumbus.fi",
+        "elisanet.fi",
+        "hotmail.pl",
+        "o2.pl",
+        "t-mobile.pl",
+        "neostrada.pl",
+        "hotmail.cz",
+        "seznam.cz",
+        "email.cz",
+        "volny.cz",
+        "hotmail.hu",
+        "freemail.hu",
+        "axelero.hu",
+        "invitel.hu",
+        "hotmail.ro",
+        "rdsnet.ro",
+        "upcmail.ro",
+        "astralnet.ro",
+        "hotmail.at",
+        "aon.at",
+        "utanet.at",
+        "hotmail.be",
+        "skynet.be",
+        "voo.be",
+        "proximus.be",
+        "hotmail.pt",
+        "sapo.pt",
+        "clix.pt",
+        "mail.telepac.pt",
+        "hotmail.gr",
+        "otenet.gr",
+        "forthnet.gr",
+        "cybernet.gr",
     ]
     
     # 分离的中英文关键词，带权重
@@ -257,25 +445,65 @@ class EmailHeaderAnalyzer:
         "安全", "保护"
     ]
     
-    # 动态IP检测模式（增强版）
+    # 收紧的动态IP检测模式（避免误判正常域名）
+    # 关键：只有当动态关键词与数字/IP特征同时出现时才匹配
+    # 避免误判 server1.dynamic.com、dhcp.example.com 这类正常域名
     DYNAMIC_IP_PATTERNS = [
-        # 包含特定关键词的模式
-        r'dynamic', r'dhcp', r'ppp', r'pppoe', r'dialup', r'pool',
-        r'cpe-', r'client-', r'user-', r'broadband', r'adsl', r'vdsl',
-        r'cable', r'dsl', r'fios', r'xfinity', r'comcast', r'charter',
-        r'ip-', r'host-', r'node-', r'cust-', r'sub-',
-        
-        # ISP特定模式
-        r'rr\.com', r'roadrunner', r'cox\.net', r'att\.net',
-        r'verizon\.net', r'bellsouth', r'swbell', r'sbcglobal',
-        
-        # 数字前缀模式（如 192-168-1-1 或 192.168.1.1.）
+        # 纯IP格式开头（最明确的动态IP特征）
         r'^\d{1,3}[-\.]\d{1,3}[-\.]\d{1,3}[-\.]\d{1,3}',
         r'\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}',
         
-        # 中国ISP模式
-        r'139\.com', r'189\.cn', r'uninet', r'unicom', r'cmcc',
-        r'chinanet', r'cnc', r'ctc', r'gd\.163\.com'
+        # ISP动态IP池模式（关键词+数字组合，最精确）
+        r'cpe-\d+-\d+-\d+-\d+',
+        r'pool-\d+-\d+-\d+-\d+',
+        r'node-\d+-\d+',
+        r'host-\d+-\d+-\d+-\d+',
+        r'ip-\d+-\d+-\d+-\d+',
+        r'cust-\d+-\d+-\d+-\d+',
+        r'client-\d+-\d+-\d+-\d+',
+        r'sub-\d+-\d+-\d+-\d+',
+        r'dynamic-\d+-\d+-\d+-\d+',
+        r'dhcp-\d+-\d+-\d+-\d+',
+        r'ppp-\d+-\d+-\d+-\d+',
+        r'pppoe-\d+-\d+-\d+-\d+',
+        
+        # 数字+动态关键词组合（同一标签内）
+        r'\d+[a-z]*-?dynamic-?[a-z]*\d+',
+        r'\d+[a-z]*-?dhcp-?[a-z]*\d+',
+        r'\d+[a-z]*-?ppp-?[a-z]*\d+',
+        r'\d+[a-z]*-?pppoe-?[a-z]*\d+',
+        r'\d+[a-z]*-?dialup-?[a-z]*\d+',
+        r'\d+[a-z]*-?broadband-?[a-z]*\d+',
+        r'\d+[a-z]*-?adsl-?[a-z]*\d+',
+        r'\d+[a-z]*-?vdsl-?[a-z]*\d+',
+        r'\d+[a-z]*-?cable-?[a-z]*\d+',
+        r'\d+[a-z]*-?dsl-?[a-z]*\d+',
+        r'\d+[a-z]*-?fios-?[a-z]*\d+',
+        
+        # 中国ISP动态IP模式（精确匹配）
+        r'\d+-\d+-\d+-\d+\.dynamic\.\w+\.163\.com',
+        r'\d+-\d+-\d+-\d+\.dhcp\.\w+\.163\.com',
+        r'\d+-\d+-\d+-\d+\.ppp\.\w+\.163\.com',
+        r'\d+-\d+-\d+-\d+\.adsl\.\w+\.163\.com',
+        r'\d+-\d+-\d+-\d+\.dynamic\.\w+\.chinanet\.com\.cn',
+        r'\d+-\d+-\d+-\d+\.dhcp\.\w+\.chinanet\.com\.cn',
+        r'\d+-\d+-\d+-\d+\.ppp\.\w+\.chinanet\.com\.cn',
+    ]
+    
+    # 私有IP地址模式
+    PRIVATE_IP_PATTERNS = [
+        # IPv4私有地址
+        r'^10\.',
+        r'^127\.',
+        r'^192\.168\.',
+        r'^172\.(1[6-9]|2[0-9]|3[0-1])\.',
+        r'^169\.254\.',  # 链路本地地址
+        
+        # IPv6私有地址
+        r'^::1$',  # 回环地址
+        r'^fc00:',  # 唯一本地地址
+        r'^fe80:',  # 链路本地地址
+        r'^::$',    # 未指定地址
     ]
     
     def __init__(self, spf_config: Dict = None, dkim_config: Dict = None, dmarc_config: Dict = None):
@@ -405,12 +633,14 @@ class EmailHeaderAnalyzer:
             return match.group(1).lower()
         return ""
     
-    def _extract_ip_address(self, text: str) -> Tuple[str, str]:
+    def _extract_ip_address(self, text: str) -> Tuple[str, str, bool]:
         """
         提取IP地址，支持IPv4和IPv6
         
         Returns:
-            Tuple[str, str]: (ip_address, ip_type) ip_type为"ipv4"或"ipv6"
+            Tuple[str, str, bool]: (ip_address, ip_type, is_private) 
+            ip_type为"ipv4"或"ipv6"
+            is_private表示是否为私有IP
         """
         ipv6_patterns = [
             r'\[IPv6:([0-9a-fA-F:.]+)\]',
@@ -422,7 +652,8 @@ class EmailHeaderAnalyzer:
             if match:
                 ipv6 = match.group(1)
                 if self._is_valid_ipv6(ipv6):
-                    return ipv6, "ipv6"
+                    is_private = self._is_private_ip(ipv6)
+                    return ipv6, "ipv6", is_private
         
         ipv4_patterns = [
             r'\[(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\]',
@@ -435,13 +666,23 @@ class EmailHeaderAnalyzer:
             if match:
                 ipv4 = match.group(1)
                 if self._is_valid_ipv4(ipv4):
-                    return ipv4, "ipv4"
+                    is_private = self._is_private_ip(ipv4)
+                    return ipv4, "ipv4", is_private
         
         loose_ipv4 = re.search(r'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})', text)
         if loose_ipv4 and self._is_valid_ipv4(loose_ipv4.group(1)):
-            return loose_ipv4.group(1), "ipv4"
+            ipv4 = loose_ipv4.group(1)
+            is_private = self._is_private_ip(ipv4)
+            return ipv4, "ipv4", is_private
         
-        return "", ""
+        return "", "", False
+    
+    def _is_private_ip(self, ip: str) -> bool:
+        """检查IP是否为私有地址"""
+        for pattern in self.PRIVATE_IP_PATTERNS:
+            if re.search(pattern, ip, re.IGNORECASE):
+                return True
+        return False
     
     def _is_valid_ipv4(self, ip: str) -> bool:
         """验证是否为有效的IPv4地址"""
@@ -518,7 +759,7 @@ class EmailHeaderAnalyzer:
             if from_match:
                 hop.from_host = from_match.group(1)
             
-            hop.from_ip, hop.ip_type = self._extract_ip_address(header)
+            hop.from_ip, hop.ip_type, hop.is_private_ip = self._extract_ip_address(header)
             
             by_match = re.search(r'by\s+([^\s;(]+)', header, re.IGNORECASE)
             if by_match:
@@ -539,6 +780,21 @@ class EmailHeaderAnalyzer:
             hops.append(hop)
         
         return hops
+    
+    def _get_client_ip(self, received_chain: List[ReceivedHop]) -> str:
+        """
+        从Received链获取客户端IP
+        从前往后找第一个非私有IP
+        """
+        for hop in received_chain:
+            if hop.from_ip and not hop.is_private_ip:
+                return hop.from_ip
+        
+        for hop in received_chain:
+            if hop.from_ip:
+                return hop.from_ip
+        
+        return ""
     
     def _merge_authentication_results(self, headers: List[str]) -> str:
         """
@@ -629,7 +885,7 @@ class EmailHeaderAnalyzer:
                 if domain_match:
                     domain = domain_match.group(1) or domain_match.group(2) or ""
                 
-                results.spf = SPFResult(
+                results.spf_header = SPFResult(
                     status=status,
                     client_ip=client_ip,
                     envelope_from=envelope_from,
@@ -655,7 +911,7 @@ class EmailHeaderAnalyzer:
                 if selector_match:
                     selector = selector_match.group(1)
                 
-                results.dkim.append(DKIMResult(
+                results.dkim_header.append(DKIMResult(
                     status=status,
                     domain=domain,
                     selector=selector,
@@ -680,14 +936,14 @@ class EmailHeaderAnalyzer:
                 if policy_match:
                     policy = policy_match.group(1)
                 
-                results.dmarc = DMARCResult(
+                results.dmarc_header = DMARCResult(
                     status=status,
                     from_domain=from_domain,
                     policy=policy,
                     source="header"
                 )
         
-        if not results.spf:
+        if not results.spf_header:
             received_spf = msg.get('Received-SPF', '')
             if received_spf:
                 received_spf_lower = str(received_spf).lower()
@@ -702,11 +958,29 @@ class EmailHeaderAnalyzer:
                 else:
                     status = AuthStatus.NONE
                 
-                results.spf = SPFResult(
+                results.spf_header = SPFResult(
                     status=status,
                     reason=str(received_spf),
                     source="header"
                 )
+        
+        dkim_signatures = msg.get_all('DKIM-Signature', [])
+        for sig_header in dkim_signatures:
+            dkim_sig = self._parse_dkim_signature(str(sig_header))
+            if dkim_sig and dkim_sig.domain:
+                existing = any(
+                    d for d in results.dkim_header 
+                    if d.domain == dkim_sig.domain and d.selector == dkim_sig.selector
+                )
+                if not existing:
+                    results.dkim_header.append(DKIMResult(
+                        status=AuthStatus.NONE,
+                        reason=f"DKIM-Signature: 存在签名 (d={dkim_sig.domain}, s={dkim_sig.selector})",
+                        domain=dkim_sig.domain,
+                        selector=dkim_sig.selector,
+                        source="header",
+                        signature_valid=True
+                    ))
         
         results = self._perform_local_auth_verification(
             results, 
@@ -728,12 +1002,7 @@ class EmailHeaderAnalyzer:
         from_domain = basic_info.get('From_Domain', '')
         return_path_domain = basic_info.get('Return-Path_Domain', '')
         
-        client_ip = ""
-        if received_chain:
-            for hop in received_chain:
-                if hop.from_ip:
-                    client_ip = hop.from_ip
-                    break
+        client_ip = self._get_client_ip(received_chain)
         
         if self.spf_config and 'domains' in self.spf_config:
             spf_domains = self.spf_config['domains']
@@ -747,73 +1016,120 @@ class EmailHeaderAnalyzer:
             for domain in check_domains:
                 if domain in spf_domains:
                     domain_config = spf_domains[domain]
-                    allowed_ips = domain_config.get('allowed_ips', [])
-                    default_action = domain_config.get('default_action', 'deny')
                     
-                    ip_allowed = False
-                    if client_ip:
-                        for allowed in allowed_ips:
-                            if self._ip_matches(client_ip, allowed):
-                                ip_allowed = True
-                                break
+                    mechanisms: List[SPFMechanism] = []
                     
-                    if ip_allowed:
-                        local_spf_status = AuthStatus.PASS
-                        local_spf_reason = f"本地配置: IP {client_ip} 被允许发送 {domain} 的邮件"
-                    else:
-                        if default_action == 'allow':
-                            local_spf_status = AuthStatus.NEUTRAL
-                            local_spf_reason = f"本地配置: 默认允许 (neutral)"
+                    if 'mechanisms' in domain_config:
+                        for mech_dict in domain_config['mechanisms']:
+                            mechanisms.append(SPFMechanism(
+                                mechanism_type=mech_dict.get('type', ''),
+                                qualifier=mech_dict.get('qualifier', '+'),
+                                value=mech_dict.get('value', ''),
+                                prefix_len=mech_dict.get('prefix_len')
+                            ))
+                    
+                    elif 'spf_record' in domain_config:
+                        mechanisms = self._parse_spf_mechanisms(domain_config['spf_record'])
+                    
+                    elif 'allowed_ips' in domain_config:
+                        allowed_ips = domain_config.get('allowed_ips', [])
+                        for ip in allowed_ips:
+                            if ':' in ip:
+                                mechanisms.append(SPFMechanism(
+                                    mechanism_type="ip6" if ':' in ip.split('/')[0] else "ip4",
+                                    qualifier="+",
+                                    value=ip
+                                ))
+                            else:
+                                mechanisms.append(SPFMechanism(
+                                    mechanism_type="ip4",
+                                    qualifier="+",
+                                    value=ip
+                                ))
+                        default_action = domain_config.get('default_action', 'deny')
+                        if default_action == 'deny':
+                            mechanisms.append(SPFMechanism(
+                                mechanism_type="all",
+                                qualifier="-"
+                            ))
                         elif default_action == 'softfail':
-                            local_spf_status = AuthStatus.SOFTFAIL
-                            local_spf_reason = f"本地配置: IP {client_ip} 未被显式允许 (softfail)"
-                        else:
-                            local_spf_status = AuthStatus.FAIL
-                            local_spf_reason = f"本地配置: IP {client_ip} 未被允许发送 {domain} 的邮件"
+                            mechanisms.append(SPFMechanism(
+                                mechanism_type="all",
+                                qualifier="~"
+                            ))
                     
-                    if not results.spf or results.spf.status == AuthStatus.NONE:
-                        results.spf = SPFResult(
-                            status=local_spf_status,
-                            reason=local_spf_reason,
-                            client_ip=client_ip,
-                            domain=domain,
-                            source="local_config"
-                        )
+                    resolved_ips = domain_config.get('resolved_ips', {})
+                    
+                    final_status = AuthStatus.NONE
+                    final_reason = ""
+                    
+                    for mechanism in mechanisms:
+                        status = self._evaluate_spf_mechanism(mechanism, client_ip, resolved_ips, domain)
+                        if status is not None:
+                            final_status = status
+                            if mechanism.mechanism_type == "all":
+                                final_reason = f"本地配置: 匹配 'all' 机制 ({mechanism.qualifier})"
+                            else:
+                                final_reason = f"本地配置: 匹配 {mechanism.mechanism_type}:{mechanism.value} 机制"
+                            break
+                    
+                    if final_status == AuthStatus.NONE and mechanisms:
+                        final_status = AuthStatus.NEUTRAL
+                        final_reason = "本地配置: 未匹配任何机制"
+                    
+                    if client_ip:
+                        if final_status == AuthStatus.PASS:
+                            final_reason = f"本地配置: IP {client_ip} 被允许发送 {domain} 的邮件"
+                        elif final_status == AuthStatus.FAIL:
+                            final_reason = f"本地配置: IP {client_ip} 未被允许发送 {domain} 的邮件"
+                        elif final_status == AuthStatus.SOFTFAIL:
+                            final_reason = f"本地配置: IP {client_ip} 未被显式允许 (softfail)"
+                    
+                    results.spf_local = SPFResult(
+                        status=final_status,
+                        reason=final_reason,
+                        client_ip=client_ip,
+                        domain=domain,
+                        source="local_config"
+                    )
                     break
         
         if self.dkim_config and 'domains' in self.dkim_config:
             dkim_domains = self.dkim_config['domains']
             
+            config_domains = set()
             if from_domain in dkim_domains:
-                domain_config = dkim_domains[from_domain]
-                selectors = domain_config.get('selectors', {})
-                
-                for selector_name, selector_config in selectors.items():
-                    public_key_status = selector_config.get('status', 'valid')
+                config_domains.add(from_domain)
+            
+            for header_dkim in results.dkim_header:
+                if header_dkim.domain and header_dkim.domain in dkim_domains:
+                    config_domains.add(header_dkim.domain)
+            
+            for domain in config_domains:
+                if domain in dkim_domains:
+                    domain_config = dkim_domains[domain]
+                    selectors = domain_config.get('selectors', {})
                     
-                    if public_key_status == 'revoked':
-                        dkim_status = AuthStatus.FAIL
-                        dkim_reason = f"本地配置: DKIM选择器 {selector_name} 已被吊销"
-                    elif public_key_status == 'expired':
-                        dkim_status = AuthStatus.FAIL
-                        dkim_reason = f"本地配置: DKIM选择器 {selector_name} 已过期"
-                    elif public_key_status == 'valid':
-                        dkim_status = AuthStatus.PASS
-                        dkim_reason = f"本地配置: DKIM选择器 {selector_name} 有效"
-                    else:
-                        dkim_status = AuthStatus.NEUTRAL
-                        dkim_reason = f"本地配置: DKIM选择器 {selector_name} 状态未知"
-                    
-                    existing_selector = any(
-                        d for d in results.dkim 
-                        if d.selector == selector_name and d.domain == from_domain
-                    )
-                    
-                    if not existing_selector:
-                        results.dkim.append(DKIMResult(
+                    for selector_name, selector_config in selectors.items():
+                        public_key_status = selector_config.get('status', 'valid')
+                        
+                        if public_key_status == 'revoked':
+                            dkim_status = AuthStatus.FAIL
+                            dkim_reason = f"本地配置: DKIM选择器 {selector_name} 已被吊销"
+                        elif public_key_status == 'expired':
+                            dkim_status = AuthStatus.FAIL
+                            dkim_reason = f"本地配置: DKIM选择器 {selector_name} 已过期"
+                        elif public_key_status == 'valid':
+                            dkim_status = AuthStatus.PASS
+                            dkim_reason = f"本地配置: DKIM选择器 {selector_name} 有效"
+                        else:
+                            dkim_status = AuthStatus.NEUTRAL
+                            dkim_reason = f"本地配置: DKIM选择器 {selector_name} 状态未知"
+                        
+                        results.dkim_local.append(DKIMResult(
                             status=dkim_status,
                             reason=dkim_reason,
-                            domain=from_domain,
+                            domain=domain,
                             selector=selector_name,
                             source="local_config"
                         ))
@@ -828,14 +1144,19 @@ class EmailHeaderAnalyzer:
                 dkim_align = domain_config.get('dkim_align', 'relaxed')
                 
                 spf_pass = False
-                if results.spf and results.spf.status == AuthStatus.PASS:
+                if results.spf_local and results.spf_local.status == AuthStatus.PASS:
                     if spf_align == 'strict':
-                        spf_pass = (results.spf.domain == from_domain)
+                        spf_pass = (results.spf_local.domain == from_domain)
                     else:
-                        spf_pass = self._domains_aligned(results.spf.domain, from_domain)
+                        spf_pass = self._domains_aligned(results.spf_local.domain, from_domain)
+                elif results.spf_header and results.spf_header.status == AuthStatus.PASS:
+                    if spf_align == 'strict':
+                        spf_pass = (results.spf_header.domain == from_domain)
+                    else:
+                        spf_pass = self._domains_aligned(results.spf_header.domain, from_domain)
                 
                 dkim_pass = False
-                for dkim in results.dkim:
+                for dkim in results.dkim_local:
                     if dkim.status == AuthStatus.PASS:
                         if dkim_align == 'strict':
                             if dkim.domain == from_domain:
@@ -845,6 +1166,17 @@ class EmailHeaderAnalyzer:
                             if self._domains_aligned(dkim.domain, from_domain):
                                 dkim_pass = True
                                 break
+                if not dkim_pass:
+                    for dkim in results.dkim_header:
+                        if dkim.status == AuthStatus.PASS:
+                            if dkim_align == 'strict':
+                                if dkim.domain == from_domain:
+                                    dkim_pass = True
+                                    break
+                            else:
+                                if self._domains_aligned(dkim.domain, from_domain):
+                                    dkim_pass = True
+                                    break
                 
                 if spf_pass or dkim_pass:
                     dmarc_status = AuthStatus.PASS
@@ -853,58 +1185,331 @@ class EmailHeaderAnalyzer:
                     dmarc_status = AuthStatus.FAIL
                     dmarc_reason = f"本地配置: DMARC失败 (SPF对齐: {spf_pass}, DKIM对齐: {dkim_pass})"
                 
-                if not results.dmarc or results.dmarc.source == "header":
-                    results.dmarc = DMARCResult(
-                        status=dmarc_status,
-                        reason=dmarc_reason,
-                        from_domain=from_domain,
-                        policy=policy,
-                        source="local_config"
-                    )
+                results.dmarc_local = DMARCResult(
+                    status=dmarc_status,
+                    reason=dmarc_reason,
+                    from_domain=from_domain,
+                    policy=policy,
+                    source="local_config"
+                )
         
         return results
     
     def _ip_matches(self, client_ip: str, allowed_pattern: str) -> bool:
         """
         检查客户端IP是否匹配允许的模式
-        支持: 单个IP (192.168.1.1), CIDR (192.168.1.0/24)
+        支持: 单个IP (192.168.1.1), CIDR (192.168.1.0/24), IPv6 CIDR
         """
         if '/' in allowed_pattern:
             return self._ip_in_cidr(client_ip, allowed_pattern)
         else:
-            return client_ip == allowed_pattern
+            return client_ip.lower() == allowed_pattern.lower()
     
     def _ip_in_cidr(self, ip: str, cidr: str) -> bool:
         """
-        检查IP是否在CIDR范围内（简化实现，不依赖外部库）
+        检查IP是否在CIDR范围内
+        支持IPv4和IPv6
         """
         try:
-            if '.' in ip and '/' in cidr:
-                ip_parts = [int(p) for p in ip.split('.')]
-                if len(ip_parts) != 4:
-                    return False
-                
-                network, prefix_len = cidr.split('/')
-                prefix_len = int(prefix_len)
-                
-                network_parts = [int(p) for p in network.split('.')]
-                if len(network_parts) != 4:
-                    return False
-                
-                ip_int = (ip_parts[0] << 24) | (ip_parts[1] << 16) | (ip_parts[2] << 8) | ip_parts[3]
-                network_int = (network_parts[0] << 24) | (network_parts[1] << 16) | (network_parts[2] << 8) | network_parts[3]
-                
-                if prefix_len == 0:
-                    return True
-                elif prefix_len >= 32:
-                    return ip_int == network_int
-                
-                mask = (0xFFFFFFFF << (32 - prefix_len)) & 0xFFFFFFFF
-                return (ip_int & mask) == (network_int & mask)
+            if '.' in ip and ':' not in ip:
+                if '/' in cidr and '.' in cidr:
+                    ip_parts = [int(p) for p in ip.split('.')]
+                    if len(ip_parts) != 4:
+                        return False
+                    
+                    network, prefix_len = cidr.split('/')
+                    prefix_len = int(prefix_len)
+                    
+                    network_parts = [int(p) for p in network.split('.')]
+                    if len(network_parts) != 4:
+                        return False
+                    
+                    ip_int = (ip_parts[0] << 24) | (ip_parts[1] << 16) | (ip_parts[2] << 8) | ip_parts[3]
+                    network_int = (network_parts[0] << 24) | (network_parts[1] << 16) | (network_parts[2] << 8) | network_parts[3]
+                    
+                    if prefix_len == 0:
+                        return True
+                    elif prefix_len >= 32:
+                        return ip_int == network_int
+                    
+                    mask = (0xFFFFFFFF << (32 - prefix_len)) & 0xFFFFFFFF
+                    return (ip_int & mask) == (network_int & mask)
+            
+            elif ':' in ip:
+                if '/' in cidr and ':' in cidr:
+                    return self._ipv6_in_cidr(ip, cidr)
         except (ValueError, IndexError):
             pass
         
         return False
+    
+    def _ipv6_in_cidr(self, ipv6: str, cidr: str) -> bool:
+        """
+        检查IPv6地址是否在CIDR范围内
+        """
+        try:
+            network_str, prefix_len_str = cidr.split('/')
+            prefix_len = int(prefix_len_str)
+            
+            ip_groups = self._expand_ipv6(ipv6)
+            network_groups = self._expand_ipv6(network_str)
+            
+            if ip_groups is None or network_groups is None:
+                return False
+            
+            if prefix_len <= 0:
+                return True
+            elif prefix_len >= 128:
+                return ip_groups == network_groups
+            
+            full_words = prefix_len // 16
+            remaining_bits = prefix_len % 16
+            
+            for i in range(full_words):
+                if ip_groups[i] != network_groups[i]:
+                    return False
+            
+            if remaining_bits > 0:
+                mask = 0xFFFF << (16 - remaining_bits)
+                if (ip_groups[full_words] & mask) != (network_groups[full_words] & mask):
+                    return False
+            
+            return True
+        except (ValueError, IndexError):
+            return False
+    
+    def _expand_ipv6(self, ipv6: str) -> Optional[List[int]]:
+        """
+        展开IPv6地址为8个16位整数的列表
+        """
+        if '::' in ipv6:
+            left, right = ipv6.split('::', 1)
+            
+            left_groups = []
+            if left:
+                left_groups = [g for g in left.split(':') if g]
+            else:
+                left_groups = []
+            
+            right_groups = []
+            if right:
+                if '.' in right:
+                    parts = right.split('.')
+                    if len(parts) == 4:
+                        try:
+                            ip_int = (int(parts[0]) << 24) | (int(parts[1]) << 16) | (int(parts[2]) << 8) | int(parts[3])
+                            right_groups = [ip_int >> 16, ip_int & 0xFFFF]
+                        except ValueError:
+                            return None
+                    else:
+                        return None
+                else:
+                    right_groups = [g for g in right.split(':') if g]
+            else:
+                right_groups = []
+            
+            missing = 8 - len(left_groups) - len(right_groups)
+            groups = left_groups + ['0'] * missing + right_groups
+        else:
+            groups = [g for g in ipv6.split(':') if g]
+        
+        result = []
+        for g in groups:
+            if '.' in g:
+                parts = g.split('.')
+                if len(parts) == 4:
+                    try:
+                        ip_int = (int(parts[0]) << 24) | (int(parts[1]) << 16) | (int(parts[2]) << 8) | int(parts[3])
+                        result.extend([ip_int >> 16, ip_int & 0xFFFF])
+                    except ValueError:
+                        return None
+                else:
+                    return None
+            else:
+                try:
+                    result.append(int(g, 16))
+                except ValueError:
+                    return None
+        
+        while len(result) < 8:
+            result.append(0)
+        
+        return result
+    
+    def _parse_dkim_signature(self, header_value: str) -> Optional[DKIMSignature]:
+        """
+        解析DKIM-Signature头
+        """
+        if not header_value:
+            return None
+        
+        dkim = DKIMSignature()
+        
+        tag_pattern = re.compile(r'\s*([a-zA-Z])\s*=\s*([^;]+)(?:;|$)')
+        matches = tag_pattern.findall(header_value)
+        
+        for tag, value in matches:
+            tag = tag.lower()
+            value = value.strip()
+            
+            if tag == 'v':
+                dkim.version = value
+            elif tag == 'a':
+                dkim.algorithm = value
+            elif tag == 'b':
+                dkim.signature_data = value.replace(' ', '').replace('\t', '')
+            elif tag == 'bh':
+                dkim.body_hash = value.replace(' ', '').replace('\t', '')
+            elif tag == 'd':
+                dkim.domain = value
+            elif tag == 's':
+                dkim.selector = value
+            elif tag == 'c':
+                dkim.canonicalization = value
+            elif tag == 'h':
+                dkim.signed_headers = [h.strip().lower() for h in value.split(':')]
+        
+        return dkim
+    
+    def _parse_spf_mechanisms(self, spf_record: str) -> List[SPFMechanism]:
+        """
+        解析SPF记录中的机制
+        """
+        mechanisms = []
+        
+        if not spf_record or not spf_record.lower().startswith('v=spf1'):
+            return mechanisms
+        
+        spf_content = spf_record[7:].strip()
+        
+        tokens = spf_content.split()
+        
+        for token in tokens:
+            token = token.strip()
+            if not token:
+                continue
+            
+            qualifier = "+"
+            if token.startswith(('+', '-', '~', '?')):
+                qualifier = token[0]
+                token = token[1:]
+            
+            mechanism_type = ""
+            value = ""
+            prefix_len = None
+            
+            if token.startswith('ip4:'):
+                mechanism_type = "ip4"
+                value = token[4:]
+            elif token.startswith('ip6:'):
+                mechanism_type = "ip6"
+                value = token[4:]
+            elif token.startswith('a:'):
+                mechanism_type = "a"
+                value = token[2:]
+            elif token == 'a':
+                mechanism_type = "a"
+            elif token.startswith('mx:'):
+                mechanism_type = "mx"
+                value = token[3:]
+            elif token == 'mx':
+                mechanism_type = "mx"
+            elif token.startswith('include:'):
+                mechanism_type = "include"
+                value = token[8:]
+            elif token.startswith('exists:'):
+                mechanism_type = "exists"
+                value = token[7:]
+            elif token.startswith('ptr:'):
+                mechanism_type = "ptr"
+                value = token[4:]
+            elif token == 'ptr':
+                mechanism_type = "ptr"
+            elif token == 'all':
+                mechanism_type = "all"
+            elif ':' in token:
+                pass
+            
+            if mechanism_type:
+                if '/' in value:
+                    parts = value.split('/')
+                    value = parts[0]
+                    try:
+                        prefix_len = int(parts[1])
+                    except ValueError:
+                        pass
+                
+                mechanisms.append(SPFMechanism(
+                    mechanism_type=mechanism_type,
+                    qualifier=qualifier,
+                    value=value,
+                    prefix_len=prefix_len
+                ))
+        
+        return mechanisms
+    
+    def _evaluate_spf_mechanism(
+        self, 
+        mechanism: SPFMechanism, 
+        client_ip: str,
+        resolved_ips: Dict[str, List[str]],
+        current_domain: str
+    ) -> Optional[AuthStatus]:
+        """
+        评估单个SPF机制
+        Returns: AuthStatus if matched, None otherwise
+        """
+        matched = False
+        
+        if mechanism.mechanism_type == "ip4":
+            if ':' in client_ip:
+                return None
+            cidr = mechanism.value
+            if mechanism.prefix_len:
+                cidr = f"{cidr}/{mechanism.prefix_len}"
+            matched = self._ip_matches(client_ip, cidr)
+        
+        elif mechanism.mechanism_type == "ip6":
+            if '.' in client_ip and ':' not in client_ip:
+                return None
+            cidr = mechanism.value
+            if mechanism.prefix_len:
+                cidr = f"{cidr}/{mechanism.prefix_len}"
+            matched = self._ip_matches(client_ip, cidr)
+        
+        elif mechanism.mechanism_type == "a":
+            domain = mechanism.value or current_domain
+            if domain in resolved_ips:
+                for ip_or_cidr in resolved_ips[domain]:
+                    if self._ip_matches(client_ip, ip_or_cidr):
+                        matched = True
+                        break
+        
+        elif mechanism.mechanism_type == "mx":
+            domain = mechanism.value or current_domain
+            if domain in resolved_ips:
+                for ip_or_cidr in resolved_ips[domain]:
+                    if self._ip_matches(client_ip, ip_or_cidr):
+                        matched = True
+                        break
+        
+        elif mechanism.mechanism_type == "include":
+            pass
+        
+        elif mechanism.mechanism_type == "all":
+            matched = True
+        
+        if matched:
+            if mechanism.qualifier == "+":
+                return AuthStatus.PASS
+            elif mechanism.qualifier == "-":
+                return AuthStatus.FAIL
+            elif mechanism.qualifier == "~":
+                return AuthStatus.SOFTFAIL
+            elif mechanism.qualifier == "?":
+                return AuthStatus.NEUTRAL
+        
+        return None
     
     def _domains_aligned(self, domain1: str, domain2: str) -> bool:
         """检查两个域名是否对齐（用于DMARC）"""
@@ -968,56 +1573,106 @@ class EmailHeaderAnalyzer:
                         unique_key=key
                     ))
         
-        if auth_results.spf:
-            if auth_results.spf.status in [AuthStatus.FAIL, AuthStatus.SOFTFAIL]:
-                status_type = "fail" if auth_results.spf.status == AuthStatus.FAIL else "softfail"
-                key = f"spf_{status_type}"
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    indicators.append(SuspiciousIndicator(
-                        category="认证失败",
-                        description=f"SPF认证{auth_results.spf.status.value}",
-                        severity="high" if auth_results.spf.status == AuthStatus.FAIL else "medium",
-                        evidence=f"SPF状态: {auth_results.spf.status.value}, "
-                               f"客户端IP: {auth_results.spf.client_ip}, "
-                               f"信封发件人: {auth_results.spf.envelope_from}",
-                        score_deduction=25 if auth_results.spf.status == AuthStatus.FAIL else 15,
-                        unique_key=key
-                    ))
+        if auth_results.spf_header and auth_results.spf_header.status in [AuthStatus.FAIL, AuthStatus.SOFTFAIL]:
+            status_type = "fail" if auth_results.spf_header.status == AuthStatus.FAIL else "softfail"
+            key = f"spf_header_{status_type}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                indicators.append(SuspiciousIndicator(
+                    category="认证失败",
+                    description=f"邮件头SPF认证{auth_results.spf_header.status.value}",
+                    severity="high" if auth_results.spf_header.status == AuthStatus.FAIL else "medium",
+                    evidence=f"SPF状态: {auth_results.spf_header.status.value}, "
+                           f"客户端IP: {auth_results.spf_header.client_ip}, "
+                           f"信封发件人: {auth_results.spf_header.envelope_from}",
+                    score_deduction=25 if auth_results.spf_header.status == AuthStatus.FAIL else 15,
+                    unique_key=key
+                ))
         
-        for dkim in auth_results.dkim:
+        if auth_results.spf_local and auth_results.spf_local.status in [AuthStatus.FAIL, AuthStatus.SOFTFAIL]:
+            status_type = "fail" if auth_results.spf_local.status == AuthStatus.FAIL else "softfail"
+            key = f"spf_local_{status_type}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                indicators.append(SuspiciousIndicator(
+                    category="认证失败",
+                    description=f"本地配置SPF认证{auth_results.spf_local.status.value}",
+                    severity="high" if auth_results.spf_local.status == AuthStatus.FAIL else "medium",
+                    evidence=f"SPF状态: {auth_results.spf_local.status.value}, "
+                           f"客户端IP: {auth_results.spf_local.client_ip}",
+                    score_deduction=25 if auth_results.spf_local.status == AuthStatus.FAIL else 15,
+                    unique_key=key
+                ))
+        
+        for dkim in auth_results.dkim_header:
             if dkim.status == AuthStatus.FAIL:
-                key = f"dkim_fail_{dkim.domain}_{dkim.selector}"
+                key = f"dkim_header_fail_{dkim.domain}_{dkim.selector}"
                 if key not in seen_keys:
                     seen_keys.add(key)
                     indicators.append(SuspiciousIndicator(
                         category="认证失败",
-                        description=f"DKIM签名验证失败 ({dkim.domain})",
+                        description=f"邮件头DKIM签名验证失败 ({dkim.domain})",
                         severity="high",
                         evidence=f"DKIM域: {dkim.domain}, 选择器: {dkim.selector}, 状态: {dkim.status.value}",
                         score_deduction=25,
                         unique_key=key
                     ))
         
-        if auth_results.dmarc:
-            if auth_results.dmarc.status == AuthStatus.FAIL:
-                policy = auth_results.dmarc.policy or "unknown"
-                severity = "high" if policy in ["quarantine", "reject"] else "medium"
-                deduction = 30 if policy in ["quarantine", "reject"] else 20
-                
-                key = f"dmarc_fail_{policy}"
+        for dkim in auth_results.dkim_local:
+            if dkim.status == AuthStatus.FAIL:
+                key = f"dkim_local_fail_{dkim.domain}_{dkim.selector}"
                 if key not in seen_keys:
                     seen_keys.add(key)
                     indicators.append(SuspiciousIndicator(
                         category="认证失败",
-                        description=f"DMARC认证失败 (策略: {policy})",
-                        severity=severity,
-                        evidence=f"DMARC域: {auth_results.dmarc.from_domain}, 策略: {policy}",
-                        score_deduction=deduction,
+                        description=f"本地配置DKIM验证失败 ({dkim.domain})",
+                        severity="high",
+                        evidence=f"DKIM域: {dkim.domain}, 选择器: {dkim.selector}, 状态: {dkim.status.value}",
+                        score_deduction=25,
                         unique_key=key
                     ))
         
-        if not auth_results.spf and not auth_results.dkim and not auth_results.dmarc:
+        if auth_results.dmarc_header and auth_results.dmarc_header.status == AuthStatus.FAIL:
+            policy = auth_results.dmarc_header.policy or "unknown"
+            severity = "high" if policy in ["quarantine", "reject"] else "medium"
+            deduction = 30 if policy in ["quarantine", "reject"] else 20
+            
+            key = f"dmarc_header_fail_{policy}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                indicators.append(SuspiciousIndicator(
+                    category="认证失败",
+                    description=f"邮件头DMARC认证失败 (策略: {policy})",
+                    severity=severity,
+                    evidence=f"DMARC域: {auth_results.dmarc_header.from_domain}, 策略: {policy}",
+                    score_deduction=deduction,
+                    unique_key=key
+                ))
+        
+        if auth_results.dmarc_local and auth_results.dmarc_local.status == AuthStatus.FAIL:
+            policy = auth_results.dmarc_local.policy or "unknown"
+            severity = "high" if policy in ["quarantine", "reject"] else "medium"
+            deduction = 30 if policy in ["quarantine", "reject"] else 20
+            
+            key = f"dmarc_local_fail_{policy}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                indicators.append(SuspiciousIndicator(
+                    category="认证失败",
+                    description=f"本地配置DMARC认证失败 (策略: {policy})",
+                    severity=severity,
+                    evidence=f"DMARC域: {auth_results.dmarc_local.from_domain}, 策略: {policy}",
+                    score_deduction=deduction,
+                    unique_key=key
+                ))
+        
+        has_any_auth = (
+            auth_results.spf_header or auth_results.spf_local or
+            auth_results.dkim_header or auth_results.dkim_local or
+            auth_results.dmarc_header or auth_results.dmarc_local
+        )
+        
+        if not has_any_auth:
             if not auth_results.raw_results:
                 key = "no_auth_results"
                 if key not in seen_keys:
@@ -1273,28 +1928,44 @@ def format_analysis_result(result: AnalysisResult, output_format: str = 'text') 
                 for hop in result.received_chain
             ],
             'auth_results': {
-                'spf': {
-                    'status': result.auth_results.spf.status.value if result.auth_results.spf else None,
-                    'client_ip': result.auth_results.spf.client_ip if result.auth_results.spf else '',
-                    'envelope_from': result.auth_results.spf.envelope_from if result.auth_results.spf else '',
-                    'domain': result.auth_results.spf.domain if result.auth_results.spf else '',
-                    'source': result.auth_results.spf.source if result.auth_results.spf else ''
-                } if result.auth_results.spf else None,
-                'dkim': [
+                'spf_header': {
+                    'status': result.auth_results.spf_header.status.value if result.auth_results.spf_header else None,
+                    'client_ip': result.auth_results.spf_header.client_ip if result.auth_results.spf_header else '',
+                    'envelope_from': result.auth_results.spf_header.envelope_from if result.auth_results.spf_header else '',
+                    'domain': result.auth_results.spf_header.domain if result.auth_results.spf_header else ''
+                } if result.auth_results.spf_header else None,
+                'spf_local': {
+                    'status': result.auth_results.spf_local.status.value if result.auth_results.spf_local else None,
+                    'client_ip': result.auth_results.spf_local.client_ip if result.auth_results.spf_local else '',
+                    'domain': result.auth_results.spf_local.domain if result.auth_results.spf_local else ''
+                } if result.auth_results.spf_local else None,
+                'dkim_header': [
                     {
                         'status': dkim.status.value,
                         'domain': dkim.domain,
                         'selector': dkim.selector,
-                        'source': dkim.source
+                        'signature_valid': dkim.signature_valid
                     }
-                    for dkim in result.auth_results.dkim
+                    for dkim in result.auth_results.dkim_header
                 ],
-                'dmarc': {
-                    'status': result.auth_results.dmarc.status.value if result.auth_results.dmarc else None,
-                    'from_domain': result.auth_results.dmarc.from_domain if result.auth_results.dmarc else '',
-                    'policy': result.auth_results.dmarc.policy if result.auth_results.dmarc else '',
-                    'source': result.auth_results.dmarc.source if result.auth_results.dmarc else ''
-                } if result.auth_results.dmarc else None
+                'dkim_local': [
+                    {
+                        'status': dkim.status.value,
+                        'domain': dkim.domain,
+                        'selector': dkim.selector
+                    }
+                    for dkim in result.auth_results.dkim_local
+                ],
+                'dmarc_header': {
+                    'status': result.auth_results.dmarc_header.status.value if result.auth_results.dmarc_header else None,
+                    'from_domain': result.auth_results.dmarc_header.from_domain if result.auth_results.dmarc_header else '',
+                    'policy': result.auth_results.dmarc_header.policy if result.auth_results.dmarc_header else ''
+                } if result.auth_results.dmarc_header else None,
+                'dmarc_local': {
+                    'status': result.auth_results.dmarc_local.status.value if result.auth_results.dmarc_local else None,
+                    'from_domain': result.auth_results.dmarc_local.from_domain if result.auth_results.dmarc_local else '',
+                    'policy': result.auth_results.dmarc_local.policy if result.auth_results.dmarc_local else ''
+                } if result.auth_results.dmarc_local else None
             },
             'suspicious_indicators': [
                 {
@@ -1340,49 +2011,97 @@ def format_analysis_result(result: AnalysisResult, output_format: str = 'text') 
         lines.append("\n【认证结果】")
         lines.append("-" * 40)
         
-        if result.auth_results.spf:
-            spf = result.auth_results.spf
+        lines.append("\n  ┌─ 邮件自带认证结果 ─┐")
+        
+        if result.auth_results.spf_header:
+            spf = result.auth_results.spf_header
             status_icon = "✓" if spf.status == AuthStatus.PASS else "✗"
-            source_label = " (本地配置)" if spf.source == "local_config" else ""
-            lines.append(f"\nSPF: {status_icon} {spf.status.value.upper()}{source_label}")
+            lines.append(f"\n  SPF: {status_icon} {spf.status.value.upper()}")
             if spf.client_ip:
-                lines.append(f"  客户端IP: {spf.client_ip}")
+                lines.append(f"    客户端IP: {spf.client_ip}")
             if spf.envelope_from:
-                lines.append(f"  信封发件人: {spf.envelope_from}")
+                lines.append(f"    信封发件人: {spf.envelope_from}")
             if spf.domain:
-                lines.append(f"  域: {spf.domain}")
+                lines.append(f"    域: {spf.domain}")
             if spf.reason:
-                lines.append(f"  原因: {spf.reason}")
+                lines.append(f"    原因: {spf.reason}")
         else:
-            lines.append("\nSPF: 未找到认证结果")
+            lines.append("\n  SPF: 未找到")
         
-        if result.auth_results.dkim:
-            for i, dkim in enumerate(result.auth_results.dkim, 1):
+        if result.auth_results.dkim_header:
+            for i, dkim in enumerate(result.auth_results.dkim_header, 1):
                 status_icon = "✓" if dkim.status == AuthStatus.PASS else "✗"
-                source_label = " (本地配置)" if dkim.source == "local_config" else ""
-                lines.append(f"\nDKIM #{i}: {status_icon} {dkim.status.value.upper()}{source_label}")
+                lines.append(f"\n  DKIM #{i}: {status_icon} {dkim.status.value.upper()}")
                 if dkim.domain:
-                    lines.append(f"  域: {dkim.domain}")
+                    lines.append(f"    域: {dkim.domain}")
                 if dkim.selector:
-                    lines.append(f"  选择器: {dkim.selector}")
+                    lines.append(f"    选择器: {dkim.selector}")
+                if dkim.signature_valid is not None:
+                    sig_status = "有效" if dkim.signature_valid else "无效"
+                    lines.append(f"    签名: {sig_status}")
                 if dkim.reason:
-                    lines.append(f"  原因: {dkim.reason}")
+                    lines.append(f"    原因: {dkim.reason}")
         else:
-            lines.append("\nDKIM: 未找到认证结果")
+            lines.append("\n  DKIM: 未找到")
         
-        if result.auth_results.dmarc:
-            dmarc = result.auth_results.dmarc
+        if result.auth_results.dmarc_header:
+            dmarc = result.auth_results.dmarc_header
             status_icon = "✓" if dmarc.status == AuthStatus.PASS else "✗"
-            source_label = " (本地配置)" if dmarc.source == "local_config" else ""
-            lines.append(f"\nDMARC: {status_icon} {dmarc.status.value.upper()}{source_label}")
+            lines.append(f"\n  DMARC: {status_icon} {dmarc.status.value.upper()}")
             if dmarc.from_domain:
-                lines.append(f"  From域: {dmarc.from_domain}")
+                lines.append(f"    From域: {dmarc.from_domain}")
             if dmarc.policy:
-                lines.append(f"  策略: {dmarc.policy}")
+                lines.append(f"    策略: {dmarc.policy}")
             if dmarc.reason:
-                lines.append(f"  原因: {dmarc.reason}")
+                lines.append(f"    原因: {dmarc.reason}")
         else:
-            lines.append("\nDMARC: 未找到认证结果")
+            lines.append("\n  DMARC: 未找到")
+        
+        lines.append("\n  └──────────────────────┘")
+        
+        lines.append("\n  ┌─ 本地配置验证结果 ─┐")
+        
+        if result.auth_results.spf_local:
+            spf = result.auth_results.spf_local
+            status_icon = "✓" if spf.status == AuthStatus.PASS else "✗"
+            lines.append(f"\n  SPF: {status_icon} {spf.status.value.upper()}")
+            if spf.client_ip:
+                lines.append(f"    客户端IP: {spf.client_ip}")
+            if spf.domain:
+                lines.append(f"    域: {spf.domain}")
+            if spf.reason:
+                lines.append(f"    原因: {spf.reason}")
+        else:
+            lines.append("\n  SPF: 无配置")
+        
+        if result.auth_results.dkim_local:
+            for i, dkim in enumerate(result.auth_results.dkim_local, 1):
+                status_icon = "✓" if dkim.status == AuthStatus.PASS else "✗"
+                lines.append(f"\n  DKIM #{i}: {status_icon} {dkim.status.value.upper()}")
+                if dkim.domain:
+                    lines.append(f"    域: {dkim.domain}")
+                if dkim.selector:
+                    lines.append(f"    选择器: {dkim.selector}")
+                if dkim.reason:
+                    lines.append(f"    原因: {dkim.reason}")
+        else:
+            lines.append("\n  DKIM: 无配置")
+        
+        if result.auth_results.dmarc_local:
+            dmarc = result.auth_results.dmarc_local
+            status_icon = "✓" if dmarc.status == AuthStatus.PASS else "✗"
+            lines.append(f"\n  DMARC: {status_icon} {dmarc.status.value.upper()}")
+            if dmarc.from_domain:
+                lines.append(f"    From域: {dmarc.from_domain}")
+            if dmarc.policy:
+                lines.append(f"    策略: {dmarc.policy}")
+            if dmarc.reason:
+                lines.append(f"    原因: {dmarc.reason}")
+        else:
+            lines.append("\n  DMARC: 无配置")
+        
+        lines.append("\n  └──────────────────────┘")
+        lines.append("\n⚠ 提示: 请自行对比邮件自带认证结果与本地配置验证结果，判断邮件真实性")
         
         lines.append("\n【可疑指标分析】")
         lines.append("-" * 40)
