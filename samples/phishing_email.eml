@@ -1,0 +1,39 @@
+Return-Path: <hacker@malicious-domain.com>
+X-Original-To: recipient@example.com
+Delivered-To: recipient@example.com
+Received: from mx.example.com (localhost [127.0.0.1])
+	by mx.example.com (Postfix) with ESMTP id 9876543210
+	for <recipient@example.com>; Mon, 28 Apr 2025 11:00:00 +0800 (CST)
+Authentication-Results: mx.example.com;
+	dkim=fail (bad signature) header.d=gmail.com header.s=20240101 header.b=xyz789;
+	spf=fail (mx.example.com: domain of security@googlemail.com does not designate 192.0.2.100 as permitted sender)
+	 smtp.mailfrom=hacker@malicious-domain.com;
+	dmarc=fail (policy=quarantine) header.from=gmail.com
+Received: from dynamic-192-0-2-100.some-isp.com (dynamic-192-0-2-100.some-isp.com [192.0.2.100])
+	by mx.example.com (Postfix) with ESMTP id ZYXWVU987654
+	for <recipient@example.com>; Mon, 28 Apr 2025 11:00:00 +0800 (CST)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+	d=gmail.com; s=20240101;
+	h=from:subject:to:date:message-id;
+	bh=fakehash1234567890=;
+	b=FAKE_SIGNATURE_THAT_WILL_FAIL=
+Message-ID: <fakeid123456@malicious-domain.com>
+Date: Mon, 28 Apr 2025 10:55:00 +0800
+From: Google Security <security@googlemail.com>
+Reply-To: Google Support <support@fake-google-support.com>
+To: Recipient User <recipient@example.com>
+Subject: 【紧急】您的Google账户异常，请立即验证！
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+亲爱的用户：
+
+我们检测到您的Google账户存在异常登录活动。为了保护您的账户安全，请立即点击以下链接验证您的身份：
+
+http://fake-google-verification.com/verify?user=recipient@example.com
+
+如果您在24小时内未完成验证，您的账户将被暂停使用。
+
+感谢您的配合。
+
+Google安全团队
