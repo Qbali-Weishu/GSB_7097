@@ -1,0 +1,20 @@
+Return-Path: <test@example-domain.com>
+X-Original-To: recipient@example.com
+Delivered-To: recipient@example.com
+Received: from mx.example.com (localhost [127.0.0.1])
+	by mx.example.com (Postfix) with ESMTPS id TEST123456
+	for <recipient@example.com>; Mon, 28 Apr 2025 12:00:00 +0800 (CST)
+Authentication-Results: mx.example.com;
+	spf=none (no SPF record found for example-domain.com)
+Received: from [IPv6:2001:db8::1] ([IPv6:2001:db8::1])
+	by mx.example.com (Postfix) with ESMTPS id TEST654321
+	for <recipient@example.com>; Mon, 28 Apr 2025 12:00:00 +0800 (CST)
+Message-ID: <test123456@example-domain.com>
+Date: Mon, 28 Apr 2025 11:55:00 +0800
+From: Test User <test@example-domain.com>
+To: Recipient User <recipient@example.com>
+Subject: Test email with IPv6 and local config
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+This is a test email with IPv6 address for testing the local config verification.
