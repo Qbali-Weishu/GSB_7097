@@ -1,0 +1,33 @@
+Return-Path: <john.doe@company.com>
+X-Original-To: recipient@example.com
+Delivered-To: recipient@example.com
+Received: from mx.example.com (localhost [127.0.0.1])
+	by mx.example.com (Postfix) with ESMTP id 1234567890
+	for <recipient@example.com>; Mon, 28 Apr 2025 10:30:00 +0800 (CST)
+Authentication-Results: mx.example.com;
+	dkim=pass header.d=company.com header.s=default header.b=abc123;
+	spf=pass (mx.example.com: domain of john.doe@company.com designates 203.0.113.45 as permitted sender)
+	 smtp.mailfrom=john.doe@company.com;
+	dmarc=pass (policy=quarantine) header.from=company.com
+Received: from mail.company.com (mail.company.com [203.0.113.45])
+	by mx.example.com (Postfix) with ESMTPS id ABCDEF123456
+	for <recipient@example.com>; Mon, 28 Apr 2025 10:30:00 +0800 (CST)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+	d=company.com; s=default;
+	h=from:subject:to:date:message-id;
+	bh=abcdefghijklmnopqrstuvwxyz1234567890abcdef=;
+	b=ABC123XYZ789=
+Message-ID: <abcdef123456@mail.company.com>
+Date: Mon, 28 Apr 2025 10:25:00 +0800
+From: John Doe <john.doe@company.com>
+To: Recipient User <recipient@example.com>
+Subject: Meeting reminder - Project Review
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Hi,
+
+This is a reminder about our project review meeting scheduled for tomorrow.
+
+Best regards,
+John Doe
